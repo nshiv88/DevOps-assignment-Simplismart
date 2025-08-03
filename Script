@@ -1,0 +1,196 @@
+import subprocess
+import sys
+import time
+import json
+
+def run_cmd(cmd):
+    """Run shell command and return (success, output)."""
+    try:
+        output = subprocess.check_output(cmd, shell=True, stderr=subprocess.STDOUT)
+        return True, output.decode('utf-8')
+    except subprocess.CalledProcessError as e:
+        return False, e.output.decode('utf-8')
+
+def install_helm():
+    success, _ = run_cmd("helm version --short")
+    if success:
+        print("Helm is already installed.")
+        return True
+    print("Helm not found, installing Helm...")
+    # Example for Linux 64-bit - adjust if needed
+    install_cmd = (
+        "curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash"
+    )
+    success, out = run_cmd(install_cmd)
+    if not success:
+        print("Failed to install Helm:", out)
+        return False
+    print("Helm installed successfully.")
+    return True
+
+def install_keda():
+    print("Adding KEDA Helm repo...")
+    success, out = run_cmd("helm repo add kedacore https://kedacore.github.io/charts")
+    if not success and "cannot re-add" not in out:
+        print("Failed to add KEDA Helm repo:", out)
+        return False
+
+    print("Updating Helm repos...")
+    success, out = run_cmd("helm repo update")
+    if not success:
+        print("Failed to update Helm repos:", out)
+        return False
+
+    print("Installing KEDA...")
+    success, out = run_cmd("helm install keda kedacore/keda --namespace keda --create-namespace")
+    if not success and "already exists" not in out:
+        print("Failed to install KEDA:", out)
+        return False
+
+    # Wait for the KEDA operator pod to be ready
+    print("Waiting for KEDA operator to be running...")
+    for _ in range(20):
+        success, pods = run_cmd("kubectl get pods -n keda -l app=keda-operator -o json")
+        if success:
+            pods_json = json.loads(pods)
+            if pods_json['items']:
+                phase = pods_json['items'][0]['status']['phase']
+                if phase == "Running":
+                    print("KEDA operator is Running.")
+                    return True
+        time.sleep(3)
+    print("KEDA operator is not running after timeout.")
+    return False
+
+def create_deployment(image, cpu_request, cpu_limit, mem_request, mem_limit, port):
+    deployment_yaml = f"""
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample-deployment
+  labels:
+    app: sample-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sample-app
+  template:
+    metadata:
+      labels:
+        app: sample-app
+    spec:
+      containers:
+      - name: sample-container
+        image: {image}
+        ports:
+        - containerPort: {port}
+        resources:
+          requests:
+            memory: "{mem_request}"
+            cpu: "{cpu_request}"
+          limits:
+            memory: "{mem_limit}"
+            cpu: "{cpu_limit}"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sample-service
+spec:
+  selector:
+    app: sample-app
+  ports:
+    - protocol: TCP
+      port: {port}
+      targetPort: {port}
+  type: ClusterIP
+    """
+
+    with open("deployment.yaml", "w") as f:
+        f.write(deployment_yaml)
+    print("Applying deployment.yaml ...")
+    success, out = run_cmd("kubectl apply -f deployment.yaml")
+    if not success:
+        print("Failed to create deployment:", out)
+        return False
+    print("Deployment and service created successfully.")
+    return True
+
+def create_keda_scaledobject():
+    # Sample ScaledObject for CPU scaling target (modify for event source triggers as needed)
+    scaledobject_yaml = """
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: sample-scaledobject
+  namespace: default
+spec:
+  scaleTargetRef:
+    name: sample-deployment
+  minReplicaCount: 1
+  maxReplicaCount: 5
+  triggers:
+  - type: cpu
+    metadata:
+      type: Utilization
+      value: "50"
+"""
+    with open("scaledobject.yaml", "w") as f:
+        f.write(scaledobject_yaml)
+    print("Applying scaledobject.yaml ...")
+    success, out = run_cmd("kubectl apply -f scaledobject.yaml")
+    if not success:
+        print("Failed to create KEDA ScaledObject:", out)
+        return False
+    print("KEDA ScaledObject created successfully.")
+    return True
+
+def get_deployment_status(name):
+    print(f"Getting status for deployment '{name}'...")
+    success, out = run_cmd(f"kubectl get deployment {name} -o json")
+    if not success:
+        print("Failed to get deployment:", out)
+        return
+    dep = json.loads(out)
+    replicas = dep["status"].get("replicas", 0)
+    available_replicas = dep["status"].get("availableReplicas", 0)
+    print(f"Replicas: {replicas}, Available Replicas: {available_replicas}")
+
+    success, pods_out = run_cmd(f"kubectl get pods -l app=sample-app -o json")
+    if not success:
+        print("Failed to get pods:", pods_out)
+        return
+    pods = json.loads(pods_out)
+    for pod in pods["items"]:
+        pod_name = pod["metadata"]["name"]
+        pod_status = pod["status"]["phase"]
+        print(f"Pod: {pod_name}, Status: {pod_status}")
+
+def main():
+    if not install_helm():
+        sys.exit(1)
+    if not install_keda():
+        sys.exit(1)
+
+    image = "nginx:latest"  # example public image
+    cpu_request = "100m"
+    cpu_limit = "200m"
+    mem_request = "128Mi"
+    mem_limit = "256Mi"
+    port = 80
+
+    if not create_deployment(image, cpu_request, cpu_limit, mem_request, mem_limit, port):
+        sys.exit(1)
+
+    if not create_keda_scaledobject():
+        sys.exit(1)
+
+    # Give time for pods to spin up
+    print("Waiting 15 seconds for pods to be ready...")
+    time.sleep(15)
+
+    get_deployment_status("sample-deployment")
+
+if __name__ == "__main__":
+    main()
