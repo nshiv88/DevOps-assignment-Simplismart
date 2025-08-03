@@ -67,7 +67,7 @@ def create_deployment(image, cpu_request, cpu_limit, mem_request, mem_limit, por
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: sample-deployment
+  name: DemoAPI
   labels:
     app: sample-app
 spec:
@@ -96,10 +96,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: sample-service
+  name: DemoAPI-service
 spec:
   selector:
-    app: sample-app
+    app: DemoAPI
   ports:
     - protocol: TCP
       port: {port}
@@ -127,7 +127,7 @@ metadata:
   namespace: default
 spec:
   scaleTargetRef:
-    name: sample-deployment
+    name: DemoAPI
   minReplicaCount: 1
   maxReplicaCount: 5
   triggers:
@@ -190,7 +190,7 @@ def main():
     print("Waiting 15 seconds for pods to be ready...")
     time.sleep(15)
 
-    get_deployment_status("sample-deployment")
+    get_deployment_status("DemoAPI")
 
 if __name__ == "__main__":
     main()
